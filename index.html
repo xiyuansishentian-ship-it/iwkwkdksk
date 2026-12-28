@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APKメーカー</title>
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<style>
+body{font-family:sans-serif;max-width:480px;margin:auto;padding:24px 16px;text-align:center}
+input{display:block;width:100%;font-size:16px;margin:24px 0}
+input[type=text]{box-sizing:border-box;padding:10px}
+button{font-size:18px;width:100%;padding:12px}
+#dl{font-size:22px}
+</style>
+</head>
+<body>
+<h1>APKメーカー</h1>
+<label>アプリの名前<input id="name" type="text" maxlength="30"></label>
+<label>アイコン画像(なくてもOK)<input id="icon" type="file" accept="image/*"></label>
+<label>zipかHTMLファイル<input id="file" type="file" accept=".zip,.html,.htm"></label>
+<button id="go">APKを作る</button>
+<p id="status"></p>
+<a id="dl" hidden>APKをダウンロード</a>
+<script>
+const enc = new TextEncoder();
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
+const le = (n, size) => { const o = new Uint8Array(size); for (let i = 0; i < size; i++) { o[i] = n % 256; n = Math.floor(n / 256); } return o; };
+const u16 = n => le(n, 2), u32 = n => le(n, 4), u64 = n => le(n, 8);
+const lp = (...a) => { const b = cat(...a); return cat(u32(b.length), b); };
+const sha = async b => new Uint8Array(await crypto.subtle.digest('SHA-256', b));
+const CRC = Array.from({length: 256}, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+const crc32 = b => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+
+function readZip(buf) {
+  const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let e = buf.length - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('zipとして読めません');
+  let p = v.getUint32(e + 16, true);
+  const list = [];
+  for (let i = v.getUint16(e + 10, true); i > 0; i--) {
+    const flag = v.getUint16(p + 8, true), method = v.getUint16(p + 10, true);
+    const crc = v.getUint32(p + 16, true), csize = v.getUint32(p + 20, true), usize = v.getUint32(p + 24, true);
+    const n = v.getUint16(p + 28, true), at = v.getUint32(p + 42, true);
+    const raw = buf.subarray(p + 46, p + 46 + n);
+    let name;
+    try { name = new TextDecoder('utf-8', {fatal: true}).decode(raw); }
+    catch (_) { name = new TextDecoder('shift_jis').decode(raw); }
+    if (flag & 1) throw new Error('パスワード付きzipは使えません');
+    if (method !== 0 && method !== 8) throw new Error('対応していない圧縮形式のzipです');
+    const start = at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true);
+    list.push({name, method, crc, csize, usize, data: buf.subarray(start, start + csize)});
+    p += 46 + n + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return list;
+}
+
+function writeZip(entries) {
+  const body = [], dir = [];
+  let off = 0;
+  for (const f of entries) {
+    const name = enc.encode(f.name);
+    const pad = f.method === 0 ? (4 - (off + 30 + name.length) % 4) % 4 : 0;
+    const common = cat(u16(20), u16(0x800), u16(f.method), u32(0x00210000), u32(f.crc), u32(f.csize), u32(f.usize), u16(name.length));
+    const local = cat(u32(0x04034b50), common, u16(pad), name, new Uint8Array(pad));
+    dir.push(cat(u32(0x02014b50), u16(20), common, u16(0), u16(0), u16(0), u16(0), u32(0), u32(off), name));
+    body.push(local, f.data);
+    off += local.length + f.data.length;
+  }
+  const cd = cat(...dir);
+  const end = cat(u32(0x06054b50), u32(0), u16(entries.length), u16(entries.length), u32(cd.length), u32(off), u16(0));
+  return [cat(...body), cd, end];
+}
+
+function der(tag, ...a) {
+  const b = cat(...a), len = [];
+  for (let n = b.length; n; n = Math.floor(n / 256)) len.unshift(n % 256);
+  return cat(Uint8Array.from(b.length < 128 ? [tag, b.length] : [tag, 128 + len.length, ...len]), b);
+}
+
+function patchManifest(x, map) {
+  const v = new DataView(x.buffer, x.byteOffset, x.byteLength);
+  const g = p => v.getUint32(p, true);
+  const poolSize = g(12), count = g(16), utf8 = g(24) & 256, base = 8 + g(28);
+  const offs = [], data = [], seen = new Set();
+  let off = 0;
+  for (let i = 0; i < count; i++) {
+    let p = base + g(36 + i * 4), s;
+    if (utf8) {
+      if (x[p++] & 128) p++;
+      let n = x[p++];
+      if (n & 128) n = (n & 127) << 8 | x[p++];
+      s = new TextDecoder().decode(x.subarray(p, p + n));
+    } else {
+      let n = v.getUint16(p, true); p += 2;
+      if (n & 0x8000) { n = (n & 0x7fff) * 65536 + v.getUint16(p, true); p += 2; }
+      s = new TextDecoder('utf-16le').decode(x.subarray(p, p + n * 2));
+    }
+    for (const [a, b] of Object.entries(map)) if (s === a) { s = b; seen.add(a); }
+    let out;
+    if (utf8) {
+      const b = enc.encode(s), L = n => n < 128 ? [n] : [128 | n >> 8, n & 255];
+      out = cat(Uint8Array.from([...L(s.length), ...L(b.length)]), b, u8(1));
+    } else {
+      out = cat(u16(s.length), ...Array.from({length: s.length}, (_, j) => u16(s.charCodeAt(j))), u16(0));
+    }
+    offs.push(u32(off)); data.push(out); off += out.length;
+  }
+  if (seen.size !== Object.keys(map).length) throw new Error('template.apk が古いです。build.yml を更新してください');
+  const body = cat(...data, new Uint8Array((4 - off % 4) % 4));
+  const start = 28 + count * 4;
+  const pool = cat(u32(0x001c0001), u32(start + body.length), u32(count), u32(0), u32(utf8), u32(start), u32(0), ...offs, body);
+  const rest = x.subarray(8 + poolSize);
+  return cat(u32(0x00080003), u32(8 + pool.length + rest.length), pool, rest);
+}
+
+const u8 = n => new Uint8Array(n);
+const stored = (name, data) => ({name, method: 0, crc: crc32(data), csize: data.length, usize: data.length, data});
+const inflate = async f => f.method === 0 ? f.data : new Uint8Array(await new Response(new Blob([f.data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+
+async function makeKey() {
+  const alg = {name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256'};
+  const k = await crypto.subtle.generateKey(alg, true, ['sign', 'verify']);
+  const spki = new Uint8Array(await crypto.subtle.exportKey('spki', k.publicKey));
+  const sigAlg = der(0x30, der(6, Uint8Array.from([42, 134, 72, 134, 247, 13, 1, 1, 11])), der(5));
+  const cn = der(0x30, der(0x31, der(0x30, der(6, Uint8Array.from([85, 4, 3])), der(12, enc.encode('apk')))));
+  const tbs = der(0x30, der(0xa0, der(2, Uint8Array.of(2))), der(2, Uint8Array.of(1)), sigAlg, cn,
+    der(0x30, der(23, enc.encode('250101000000Z')), der(23, enc.encode('491231235959Z'))), cn, spki);
+  const sig = new Uint8Array(await crypto.subtle.sign(alg.name, k.privateKey, tbs));
+  const cert = der(0x30, tbs, sigAlg, der(3, Uint8Array.of(0), sig));
+  return {key: k.privateKey, spki, cert};
+}
+
+async function sign(parts, {key, spki, cert}) {
+  const hashes = [];
+  for (const part of parts)
+    for (let i = 0; i < part.length; i += 1048576) {
+      const c = part.subarray(i, i + 1048576);
+      hashes.push(await sha(cat(Uint8Array.of(0xa5), u32(c.length), c)));
+    }
+  const digest = await sha(cat(Uint8Array.of(0x5a), u32(hashes.length), ...hashes));
+  const signed = cat(lp(lp(u32(0x103), lp(digest))), lp(lp(cert)), u32(0));
+  const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, signed));
+  const value = lp(lp(lp(signed), lp(lp(u32(0x103), lp(sig))), lp(spki)));
+  const pair = cat(u64(value.length + 4), u32(0x7109871a), value);
+  const size = u64(pair.length + 24);
+  const block = cat(size, pair, size, enc.encode('APK Sig Block 42'));
+  const [body, cd, end] = parts;
+  const newEnd = end.slice();
+  newEnd.set(u32(body.length + block.length), 16);
+  return cat(body, block, cd, newEnd);
+}
+
+async function makeApk(template, name, input, keys, app) {
+  let files;
+  if (/\.zip$/i.test(name)) {
+    const all = readZip(input).filter(f => !f.name.endsWith('/') && !f.name.startsWith('__MACOSX/'));
+    const top = all.filter(f => /(^|\/)index\.html$/i.test(f.name)).sort((a, b) => a.name.split('/').length - b.name.split('/').length)[0];
+    if (!top) throw new Error('zipの中に index.html がありません');
+    const root = top.name.slice(0, -'index.html'.length);
+    files = all.filter(f => f.name.startsWith(root)).map(f => ({...f, name: f === top ? 'index.html' : f.name.slice(root.length)}));
+  } else {
+    files = [{name: 'index.html', method: 0, crc: crc32(input), csize: input.length, usize: input.length, data: input}];
+  }
+  const base = readZip(template).filter(f => !f.name.startsWith('assets/www/') && !/^META-INF\/.*\.(SF|RSA|DSA|EC|MF)$/.test(f.name));
+  const id = Array.from((await sha(enc.encode(app.label))).slice(0, 4), b => b.toString(16).padStart(2, '0')).join('');
+  for (let i = 0; i < base.length; i++) {
+    if (base[i].name === 'AndroidManifest.xml')
+      base[i] = stored(base[i].name, patchManifest(await inflate(base[i]), {'com.apkmaker.p00000000': 'com.apkmaker.p' + id, APKMAKER_NAME: app.label}));
+    else if (app.icon && /^res\/drawable[^/]*\/icon\.png$/.test(base[i].name))
+      base[i] = stored(base[i].name, app.icon);
+  }
+  return sign(writeZip([...base, ...files.map(f => ({...f, name: 'assets/www/' + f.name}))]), keys);
+}
+
+async function loadKey() {
+  const alg = {name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256'};
+  try {
+    const s = JSON.parse(localStorage.getItem('apkKey'));
+    if (s) return {key: await crypto.subtle.importKey('jwk', s.key, alg, true, ['sign']), spki: Uint8Array.from(s.spki), cert: Uint8Array.from(s.cert)};
+  } catch (e) {}
+  const k = await makeKey();
+  try { localStorage.setItem('apkKey', JSON.stringify({key: await crypto.subtle.exportKey('jwk', k.key), spki: Array.from(k.spki), cert: Array.from(k.cert)})); } catch (e) {}
+  return k;
+}
+
+async function toIcon(file) {
+  const img = await createImageBitmap(file);
+  const c = document.createElement('canvas');
+  c.width = c.height = 192;
+  const s = Math.min(img.width, img.height);
+  c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 192, 192);
+  const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+if (typeof document !== 'undefined') {
+  const $ = id => document.getElementById(id);
+  $('go').onclick = async () => {
+    const label = $('name').value.trim(), file = $('file').files[0], image = $('icon').files[0];
+    $('dl').hidden = true;
+    if (!label || !file) { $('status').textContent = '名前とファイルを入れてください'; return; }
+    $('go').disabled = true;
+    $('status').textContent = '作成中…';
+    try {
+      const res = await fetch('template.apk', {cache: 'no-store'});
+      if (!res.ok) throw new Error('template.apk がまだありません');
+      const apk = await makeApk(new Uint8Array(await res.arrayBuffer()), file.name, new Uint8Array(await file.arrayBuffer()),
+        await loadKey(), {label, icon: image && await toIcon(image)});
+      $('dl').href = URL.createObjectURL(new Blob([apk], {type: 'application/vnd.android.package-archive'}));
+      $('dl').download = label.replace(/[\\/:*?"<>|]/g, '_') + '.apk';
+      $('dl').hidden = false;
+      $('status').textContent = '完成しました!';
+    } catch (err) {
+      $('status').textContent = 'エラー: ' + err.message;
+    } finally {
+      $('go').disabled = false;
+    }
+  };
+}
+</script>
+</body>
+</html>
