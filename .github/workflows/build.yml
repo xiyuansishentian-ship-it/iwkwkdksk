@@ -1,0 +1,124 @@
+name: Build template
+on:
+  push:
+    paths: ['.github/workflows/build.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/assets app/src/main/java/com/example/myapp
+          mkdir -p app/src/main/assets/www
+          echo template > app/src/main/assets/www/index.html
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.example.myapp'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.apkmaker.p00000000'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application android:label="APKMAKER_NAME" android:icon="@drawable/icon"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/myapp/MainActivity.java <<'EOF'
+          package com.example.myapp;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.MimeTypeMap;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  WebView web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          if (!"app.local".equals(r.getUrl().getHost())) return null;
+                          String path = r.getUrl().getPath().substring(1);
+                          if (path.isEmpty() || path.endsWith("/")) path += "index.html";
+                          String ext = path.substring(path.lastIndexOf('.') + 1).toLowerCase();
+                          String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                          if (ext.equals("js") || ext.equals("mjs")) type = "text/javascript";
+                          if (ext.equals("wasm")) type = "application/wasm";
+                          try {
+                              return new WebResourceResponse(type, null, getAssets().open("www/" + path));
+                          } catch (java.io.IOException e) {
+                              return new WebResourceResponse("text/plain", null, 404, "Not Found", null, null);
+                          }
+                      }
+                  });
+                  web.loadUrl("https://app.local/index.html");
+                  setContentView(web);
+              }
+          }
+          EOF
+
+      - name: Default icon
+        run: |
+          mkdir -p app/src/main/res/drawable
+          echo iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAApElEQVR4nO3QQQ0AIBDAsDOGO2QiBgd82aPJBCyddbYezfeDeIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQD+7oTYXZ76d7y4AAAAASUVORK5CYII= | base64 -d > app/src/main/res/drawable/icon.png
+
+      - name: Build
+        run: gradle :app:assembleDebug
+
+      - name: Save template
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk template.apk
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add template.apk
+          git commit -m "add template" && git push
