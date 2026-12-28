@@ -1,8 +1,11 @@
-name: apk build
+name: Build APK
+
 on:
   push:
-    paths: ['.github/workflows/build.yml']
+    paths-ignore:
+      - '*.apk'
   workflow_dispatch:
+
 permissions:
   contents: write
 
@@ -11,19 +14,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: 'temurin'
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Create Android project
+      - name: Androidプロジェクトの作成とWebファイルのコピー
         run: |
-          mkdir -p app/src/main/assets app/src/main/java/com/example/myapp
-          mkdir -p app/src/main/assets/www
-          echo template > app/src/main/assets/www/index.html
+          mkdir -p app/src/main/assets/www app/src/main/java/com/example/myapp
+          rsync -av --progress . app/src/main/assets/www --exclude .git --exclude .github --exclude app --exclude gradle --exclude "*.apk" --exclude "settings.gradle"
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -36,12 +40,14 @@ jobs:
           EOF
 
           cat > app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' version '8.7.3' }
+          plugins {
+              id 'com.android.application' version '8.7.3'
+          }
           android {
               namespace 'com.example.myapp'
               compileSdk 35
               defaultConfig {
-                  applicationId 'com.apkmaker.p00000000'
+                  applicationId 'com.myapp.webapp'
                   minSdk 24
                   targetSdk 34
                   versionCode 1
@@ -51,12 +57,10 @@ jobs:
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://android.com">
               <uses-permission android:name="android.permission.INTERNET" />
-              <application android:label="APKMAKER_NAME" android:icon="@drawable/icon"
-                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true"
-                      android:configChanges="orientation|screenSize|keyboardHidden">
+              <application android:label="MyWebApp" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -68,7 +72,6 @@ jobs:
 
           cat > app/src/main/java/com/example/myapp/MainActivity.java <<'EOF'
           package com.example.myapp;
-
           import android.app.Activity;
           import android.os.Bundle;
           import android.webkit.MimeTypeMap;
@@ -84,6 +87,7 @@ jobs:
                   WebView web = new WebView(this);
                   web.getSettings().setJavaScriptEnabled(true);
                   web.getSettings().setDomStorageEnabled(true);
+                  web.getSettings().setAllowFileAccess(true);
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
@@ -94,6 +98,7 @@ jobs:
                           String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
                           if (ext.equals("js") || ext.equals("mjs")) type = "text/javascript";
                           if (ext.equals("wasm")) type = "application/wasm";
+                          if (ext.equals("json")) type = "application/json";
                           try {
                               return new WebResourceResponse(type, null, getAssets().open("www/" + path));
                           } catch (java.io.IOException e) {
@@ -101,24 +106,22 @@ jobs:
                           }
                       }
                   });
-                  web.loadUrl("https://app.local/index.html");
+                  web.loadUrl("https://app.local");
                   setContentView(web);
               }
           }
           EOF
 
-      - name: Default icon
+      - name: デフォルトアイコンの作成
         run: |
           mkdir -p app/src/main/res/drawable
           echo iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAApElEQVR4nO3QQQ0AIBDAsDOGO2QiBgd82aPJBCyddbYezfeDeIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQD+7oTYXZ76d7y4AAAAASUVORK5CYII= | base64 -d > app/src/main/res/drawable/icon.png
 
-      - name: Build
+      - name: ビルド
         run: gradle :app:assembleDebug
 
-      - name: Save template
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk template.apk
-          git config user.name github-actions
-          git config user.email github-actions@github.com
-          git add template.apk
-          git commit -m "add template" && git push
+      - name: APKをArtifactsに保存
+        uses: actions/upload-artifact@v4
+        with:
+          name: my-app-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
