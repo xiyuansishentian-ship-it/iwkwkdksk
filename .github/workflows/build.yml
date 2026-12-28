@@ -47,7 +47,7 @@ jobs:
               namespace 'com.example.myapp'
               compileSdk 35
               defaultConfig {
-                  applicationId 'com.myapp.webapp'
+                  applicationId 'com.myapp.apkbuildapp'
                   minSdk 24
                   targetSdk 34
                   versionCode 1
@@ -59,7 +59,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://android.com">
               <uses-permission android:name="android.permission.INTERNET" />
-              <application android:label="MyWebApp" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <application android:label="apk build app" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -123,5 +123,5 @@ jobs:
       - name: APKをArtifactsに保存
         uses: actions/upload-artifact@v4
         with:
-          name: my-app-apk
+          name: apk-build-app
           path: app/build/outputs/apk/debug/app-debug.apk
