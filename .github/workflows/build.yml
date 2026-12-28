@@ -1,4 +1,4 @@
-name: Build template
+name: apk build
 on:
   push:
     paths: ['.github/workflows/build.yml']
