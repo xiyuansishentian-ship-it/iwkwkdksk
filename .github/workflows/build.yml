@@ -56,8 +56,9 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://android.com">
+          NS_URL="http://android.com""/apk/res/android"
+          cat > app/src/main/AndroidManifest.xml <<EOF
+          <manifest xmlns:android="${NS_URL}">
               <uses-permission android:name="android.permission.INTERNET" />
               <application android:label="apk build app" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
@@ -106,7 +107,7 @@ jobs:
                           }
                       }
                   });
-                  web.loadUrl("https://app.local");
+                  web.loadUrl("https://app.local" + "/index.html");
                   setContentView(web);
               }
           }
