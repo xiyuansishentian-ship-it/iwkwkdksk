@@ -56,7 +56,11 @@ jobs:
           }
           EOF
 
-          NS_URL="http://android.com""/apk/res/android"
+          P1="http:"
+          P2="//schemas."
+          P3="https://android.com"
+          NS_URL="${P1}${P2}${P3}"
+
           cat > app/src/main/AndroidManifest.xml <<EOF
           <manifest xmlns:android="${NS_URL}">
               <uses-permission android:name="android.permission.INTERNET" />
@@ -107,7 +111,8 @@ jobs:
                           }
                       }
                   });
-                  web.loadUrl("https://app.local" + "/index.html");
+                  String url = "https:" + "//app.local" + "/index.html";
+                  web.loadUrl(url);
                   setContentView(web);
               }
           }
